@@ -15,6 +15,7 @@ public class AdminServlet extends HttpServlet {
         List<Map<String, Object>> listeMembresComplet = new ArrayList<>();
 
         try (Connection conn = DBConnector.getConnection()) {
+            // Requête pour les membres et leurs emprunts acceptés
             String sqlMembres = "SELECT m.id, m.name, m.email, m.username, m.password, " +
                                 "b.title as livre_titre, br.date_retour_prevue " +
                                 "FROM member m " +
@@ -43,6 +44,7 @@ public class AdminServlet extends HttpServlet {
                 listeMembresComplet.add(m);
             }
 
+            // Requête pour les demandes en attente
             String sqlDemandes = "SELECT br.id, m.name as m_nom, b.title as b_titre, br.date_retour_prevue " +
                                  "FROM borrow_record br " +
                                  "JOIN member m ON br.member_id = m.id " +
@@ -70,6 +72,7 @@ public class AdminServlet extends HttpServlet {
 
     protected void doPost(HttpServletRequest request, HttpServletResponse response) throws ServletException, IOException {
         String action = request.getParameter("action");
+        
         try (Connection conn = DBConnector.getConnection()) {
             if ("ajouterMembre".equals(action)) {
                 String sql = "INSERT INTO member (name, email, username, password) VALUES (?, ?, ?, ?)";
@@ -83,11 +86,14 @@ public class AdminServlet extends HttpServlet {
             else if ("decider".equals(action)) {
                 String id = request.getParameter("idEmprunt");
                 String decision = request.getParameter("decision");
+                
+                // Mettre à jour le statut de l'emprunt
                 PreparedStatement ps = conn.prepareStatement("UPDATE borrow_record SET status = ? WHERE id = ?");
                 ps.setString(1, decision);
                 ps.setInt(2, Integer.parseInt(id));
                 ps.executeUpdate();
 
+                // Mettre à jour le statut du livre
                 String nvStatut = "ACCEPTE".equals(decision) ? "EMPRUNTE" : "DISPONIBLE";
                 String sqlLivre = "UPDATE book SET status = ? WHERE id = (SELECT book_id FROM borrow_record WHERE id = ?)";
                 PreparedStatement psL = conn.prepareStatement(sqlLivre);
@@ -96,18 +102,39 @@ public class AdminServlet extends HttpServlet {
                 psL.executeUpdate();
             }
             else if ("rendre".equals(action)) {
-                int idMembre = Integer.parseInt(request.getParameter("idMembre"));
-                // 1. Remettre le livre en DISPONIBLE
-                String sqlBack = "UPDATE book SET status = 'DISPONIBLE' WHERE id = (SELECT book_id FROM borrow_record WHERE member_id = ? AND status = 'ACCEPTE')";
-                PreparedStatement ps1 = conn.prepareStatement(sqlBack);
-                ps1.setInt(1, idMembre);
-                ps1.executeUpdate();
-                // 2. Supprimer l'emprunt actif
-                PreparedStatement ps2 = conn.prepareStatement("DELETE FROM borrow_record WHERE member_id = ? AND status = 'ACCEPTE'");
-                ps2.setInt(1, idMembre);
-                ps2.executeUpdate();
+                String idMembreStr = request.getParameter("idMembre");
+                if (idMembreStr != null) {
+                    int idMembre = Integer.parseInt(idMembreStr);
+                    
+                    // 1. Trouver le livre possédé par ce membre
+                    String findBookSql = "SELECT book_id FROM borrow_record WHERE member_id = ? AND status = 'ACCEPTE'";
+                    int bookId = -1;
+                    
+                    try (PreparedStatement psFind = conn.prepareStatement(findBookSql)) {
+                        psFind.setInt(1, idMembre);
+                        ResultSet rs = psFind.executeQuery();
+                        if (rs.next()) {
+                            bookId = rs.getInt("book_id");
+                        }
+                    }
+
+                    if (bookId != -1) {
+                        // 2. Remettre le livre en DISPONIBLE
+                        PreparedStatement psUpdateBook = conn.prepareStatement("UPDATE book SET status = 'DISPONIBLE' WHERE id = ?");
+                        psUpdateBook.setInt(1, bookId);
+                        psUpdateBook.executeUpdate();
+
+                        // 3. Supprimer l'enregistrement d'emprunt pour libérer le membre
+                        PreparedStatement psDeleteBorrow = conn.prepareStatement("DELETE FROM borrow_record WHERE member_id = ? AND book_id = ? AND status = 'ACCEPTE'");
+                        psDeleteBorrow.setInt(1, idMembre);
+                        psDeleteBorrow.setInt(2, bookId);
+                        psDeleteBorrow.executeUpdate();
+                    }
+                }
             }
-        } catch (SQLException e) { e.printStackTrace(); }
+        } catch (SQLException e) { 
+            e.printStackTrace(); 
+        }
         response.sendRedirect("AdminServlet"); 
     }
 }
